@@ -1,5 +1,7 @@
 <?php
 
+// $userId is the ID of the currently logged-in user, or 0 if not logged in, or -1 for a non-user query
+// TODO - Refactor how we pass user IDs and permissions around
 function GetTrips(mysqli $con, int $userId, string $where=null): array {
 	$currencyInDays	     = ConfigServer::currencyInDays;
 	$tripsTable          = ConfigServer::tripsTable;
@@ -8,24 +10,31 @@ function GetTrips(mysqli $con, int $userId, string $where=null): array {
 	$membersTable        = ConfigServer::membersTable;
 	$where 				 = $where ?? "t.tripDate > DATE_ADD(now(),INTERVAL -$currencyInDays-length DAY)";
 
+	// Non-logged in users can only see trips that are open
+	$onlyOpenTrips = ($userId === 0) ? " WHERE `state` = 'Open'" : "";
+
 	// Change the trips table to store enum "approval".
 	// Return as a string and cast in the typescript (decouples numbering)
 
 	$trips = SqlResultArray($con,
-	   "SELECT *,
-	   		(CASE
-			   WHEN isDeleted    		    THEN 'Deleted'
-			   WHEN approval  != 'Approved' THEN approval
-			   WHEN CURDATE() < openDate 	THEN approval
-			   WHEN CURDATE() <= closeDate	THEN 'Open' ELSE 'Closed'
-			END) 			as `state`,
-			'' 				as `role`,
-			JSON_ARRAY()	AS `leaders`,
-			JSON_ARRAY()	AS `nonleaders`,
-			JSON_ARRAY()	AS `editors`
-		FROM $tripsTable t
-		WHERE $where
-		ORDER BY tripDate","id");
+	   "WITH trips_with_state AS (
+			SELECT *,
+				(CASE
+				WHEN isDeleted    		    THEN 'Deleted'
+				WHEN approval  != 'Approved' THEN approval
+				WHEN CURDATE() < openDate 	THEN approval
+				WHEN CURDATE() <= closeDate	THEN 'Open' ELSE 'Closed'
+				END) 			as `state`,
+				'' 				as `role`,
+				JSON_ARRAY()	AS `leaders`,
+				JSON_ARRAY()	AS `nonleaders`,
+				JSON_ARRAY()	AS `editors`
+			FROM $tripsTable t
+			WHERE $where
+			ORDER BY tripDate
+			)
+		SELECT * FROM trips_with_state $onlyOpenTrips",
+		"id");
 
 	if (!$trips) return [];
 
@@ -73,7 +82,7 @@ function GetTrips(mysqli $con, int $userId, string $where=null): array {
 
 	foreach ($trips as &$trip) {
 		$trip['isFull'] = $trip['isLimited'] && (count($trip['nonleaders']) + count($trip['leaders'])) >= $trip['maxParticipants'];
-		if ($userId == 0) {
+		if ($userId === 0) {
 			// Not a signed in user
 			// Strip off some un-needed fields
 			$toRemove = ["approvalText", "nonleaders", "editors", "routes", "deleteds",
@@ -174,7 +183,7 @@ function SendTripBasicEmail(mysqli $con, int $tripId, int $userId=null, string $
 
 function SendApprovalEmail(mysqli $con, int $tripId): array {
 	$participantsTable = ConfigServer::participantsTable;
-	$trip = GetTrips($con, 0, "t.id = $tripId")[0];
+	$trip = GetTrips($con, -1, "t.id = $tripId")[0];
 
 	$leader = SqlResultScalar($con,"SELECT name
 									FROM $participantsTable
@@ -314,7 +323,7 @@ function GetTripHtml(mysqli $con, int $tripId, string $subject=null, string $mes
 	$participantsTable	= ConfigServer::participantsTable;
 	$historyTable 		= ConfigServer::historyTable;
 	$membersTable      	= ConfigServer::membersTable;
-	$trip				= GetTrips($con, 0, "t.id = $tripId")[0];
+	$trip				= GetTrips($con, -1, "t.id = $tripId")[0];
 	$participants		= SqlResultArray($con,"SELECT *
 											   FROM $participantsTable
 											   WHERE tripId = $tripId","id");

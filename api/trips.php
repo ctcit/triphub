@@ -102,7 +102,7 @@ function DeleteTripEdits(mysqli $con): void {
 }
 
 // Send email function
-// $email should be an array with keys 'recipients', 'html', 'subject'
+// $email should be an array with keys 'recipients', 'html', 'subject' and optionally 'reply-to'
 // $historyAction is the action to record in the history table
 function SendEmail(mysqli $con, int $tripId, array $email, int $userId=null, string $historyAction='email'): void {
 	$historyTable = ConfigServer::historyTable;
@@ -110,6 +110,9 @@ function SendEmail(mysqli $con, int $tripId, array $email, int $userId=null, str
 	$headers = "MIME-Version: 1.0\r\n".
 			   "Content-type: text/html;charset=UTF-8\r\n".
 			   "From: <noreply@ctc.org.nz>\r\n";
+	if (isset($email['reply-to'])) {
+		$headers .= "Reply-To: {$email['reply-to']}\r\n";
+	}
 
 	foreach ($email['recipients'] as $recipient) {
 		if (filter_var($recipient['email'], FILTER_VALIDATE_EMAIL)) {
@@ -134,19 +137,29 @@ function SendEmail(mysqli $con, int $tripId, array $email, int $userId=null, str
 	SqlExecOrDie($con, "UPDATE $tripsTable SET historyId = $id WHERE id = $tripId");
 }
 
+// Get the details of a trip and send an email to the participants with the changes, and return the details of the email sent
+// Used to send updates to participants when a trip is edited, and also when a leader wants to send a custom email to the participants
+// (in which case $subject and $message will be set, and the email will be sent to all participants regardless of whether there are changes or not)
 function SendTripEmail(mysqli $con, int $tripId, int $userId=null, string $subject=null, string $message=null): array {
 	$email = GetTripHtml($con, $tripId, $subject, $message);
 	SendEmail($con, $tripId, $email, $userId);
 	return $email;
 }
 
+// Similar to SendTripEmail but only sends to a subset of participants specified in $recipients (semicolon separated list of email addresses), 
+// and doesn't include the trip details (used for custom emails from leaders such as payment info).
 function SendTripBasicEmail(mysqli $con, int $tripId, int $userId=null, string $recipients=null, string $subject=null, string $message=null): array {
 	$participantsTable	= ConfigServer::participantsTable;
 	$participants		= SqlResultArray($con,"SELECT *
 											   FROM $participantsTable
 											   WHERE tripId = $tripId","id");
 
-	$email = ['recipients' => [], 'html' => nl2br(htmlentities($message)), 'subject' => $subject];
+	$email = [
+		'recipients' => [], 
+		'html' => nl2br(htmlentities($message)), 
+		'subject' => $subject,
+		'reply-to' => GetTripLeaderEmails($con, $tripId)
+	];
 	$recipientsArray = explode(";", $recipients ?? "");
 	foreach ($participants as $index => &$participant) {
 		$emailAddress = trim($participant["email"]);
@@ -192,6 +205,7 @@ function SendApprovalEmail(mysqli $con, int $tripId): array {
 	return $email;
 }
 
+// Sends emails for any trips that have been edited or require approval, and returns the details of the emails sent
 function PostEmails(mysqli $con): array {
 
 	// Step 1 - Send emails arising from edits
@@ -283,6 +297,16 @@ function ClassifyParticipants(array &$participants, array $trip): array {
 	}
 
 	return array_combine(array_column($participants, 'id'), $participants);
+}
+
+// Returns the email addresses of the trip leaders as as a comma separated string of the form 'Name <email>', for a given trip id
+function GetTripLeaderEmails(mysqli $con, int $tripId): string {
+	$participantsTable = ConfigServer::participantsTable;
+	$leaders = SqlResultArray($con,"SELECT name, email FROM $participantsTable WHERE tripId = $tripId AND isLeader = 1");
+	$formattedLeaders = array_map(function($leader) {
+		return "{$leader['name']} <{$leader['email']}>";
+	}, $leaders);
+	return implode(", ", $formattedLeaders);
 }
 
 function GetTripHtml(mysqli $con, int $tripId, string $subject=null, string $message=null): array {
@@ -456,6 +480,7 @@ function GetTripHtml(mysqli $con, int $tripId, string $subject=null, string $mes
 	$email['changes'] = $changes;
 	$email['notes'] = $notes;
 	$email['subject'] = $subject ?? "RE: $trip[title] on $trip[tripDate]";
+	$email['reply-to'] = GetTripLeaderEmails($con, $tripId);
 
 	return $email;
 }
